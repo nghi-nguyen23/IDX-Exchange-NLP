@@ -183,9 +183,46 @@ def check_compliance(request: ComplianceRequest):
 
     return result
 
+def apply_filters_to_results(results, filters, listings_df):
+    filtered_results = []
+
+    for result in results:
+        remark = result.get("remark", "")
+
+        matches = listings_df[
+            listings_df["remarks"].fillna("").astype(str) == str(remark)
+        ]
+
+        if matches.empty:
+            continue
+
+        row = matches.iloc[0]
+
+        # City filter
+        if "city" in filters:
+            if str(row["L_City"]).lower() != str(filters["city"]).lower():
+                continue
+
+        # Bedroom filter
+        if "bedrooms" in filters:
+            if int(row["beds"]) != int(filters["bedrooms"]):
+                continue
+
+        # Amenity filter
+        if "amenities" in filters:
+            remark_lower = str(remark).lower()
+
+            if not all(
+                amenity.lower() in remark_lower
+                for amenity in filters["amenities"]
+            ):
+                continue
+
+        filtered_results.append(result)
+
+    return filtered_results
 
 # 6. Semantic Search
-
 @app.post("/search")
 def search_listings(request: SearchRequest):
     if semantic_searcher.index is None:
@@ -203,9 +240,10 @@ def search_listings(request: SearchRequest):
 
     filters = query_parser.parse(request.query)
 
+    # Retrieve extra semantic candidates first
     semantic_results = semantic_searcher.search(
         request.query,
-        request.top_k
+        50
     )
 
     results = []
@@ -221,11 +259,21 @@ def search_listings(request: SearchRequest):
 
         results.append(cleaned_result)
 
+    # Apply parsed filters
+    filtered_results = apply_filters_to_results(
+        results,
+        filters,
+        listings_df
+    )
+
+    # Keep only requested number of results
+    filtered_results = filtered_results[:request.top_k]
+
     response = {
         "query": request.query,
         "filters": filters,
-        "results": results,
-        "count": len(results)
+        "results": filtered_results,
+        "count": len(filtered_results)
     }
 
     cache.set(cache_key, response)
